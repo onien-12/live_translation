@@ -1,0 +1,40 @@
+# Environment
+.env
+*.env
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Docker volumes
+kokoro-data/
+
+# Frontend build artifacts
+frontend/node_modules/
+frontend/dist/
+backend/app/static/assets/
+backend/app/static/index.html
+
+# OS
+.DS_Store
+Thumbs.db
