@@ -1,1 +1,0 @@
-"""Live Voice Translator backend."""

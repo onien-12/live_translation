@@ -1,4 +1,3 @@
-"""HTTP и WebSocket маршруты."""
 from .routes import router
 from .websocket import websocket_endpoint
 

@@ -1,18 +1,11 @@
-"""WebSocket endpoint: приём аудио-чанков, оркестрация пайплайна.
-
-Протокол (JSON текстовые сообщения):
-  Клиент → Сервер:
+"""
+  C → S:
     {"type": "audio", "data": "<base64 PCM Int16>", "rms": 0.123}
     {"type": "stop"}
-  Сервер → Клиент:
+  S→ C:
     {"type": "status", "state": "connected|listening|transcribing|error", "message": "..."}
     {"type": "text", "ru": "...", "fr": "..."}
     {"type": "audio", "data": "<base64 аудио>", "format": "mp3"}
-
-Компенсация задержек: пайплайн (STT→LLM→TTS) запускается в фоновой задаче.
-Receive-цикл не блокируется — пока обрабатывается фраза N, аудио фразы N+1
-продолжает накапливаться. Когда задача завершается, накопленный буфер
-немедленно запускается на обработку (перекрытие по времени).
 """
 from __future__ import annotations
 
@@ -35,7 +28,6 @@ log = logging.getLogger(__name__)
 class _ProtocolError(ValueError):
     pass
 
-
 def _decode_audio_data(data: Any) -> np.ndarray:
     if not isinstance(data, str):
         raise _ProtocolError("'data' must be a base64 string")
@@ -53,13 +45,9 @@ async def websocket_endpoint(websocket: WebSocket, pipeline: TranslationPipeline
     settings = pipeline._settings  # noqa: SLF001
     buffer: AudioBuffer = pipeline.new_buffer()
 
-    # Состояние обработки. last_silence — реальный флаг тишины последнего
-    # чанка, используется в _after_done для корректного решения о запуске
-    # следующей транскрипции (раньше всегда было True — баг).
     state = {"task": None, "last_silence": True}
 
     async def _run_and_send(samples: np.ndarray) -> None:
-        """Обработать чанк через пайплайн и отправить результаты клиенту."""
         await _send(websocket, {"type": "status", "state": "transcribing"})
         try:
             result = await pipeline.process(samples)
@@ -84,9 +72,7 @@ async def websocket_endpoint(websocket: WebSocket, pipeline: TranslationPipeline
             )
 
     async def _after_done() -> None:
-        """После завершения обработки: проверить буфер и запустить следующую."""
         state["task"] = None
-        # Если за время обработки накопился готовый буфер — сразу в работу.
         if pipeline.should_transcribe(buffer, state["last_silence"]):
             chunk = buffer.flush()
             state["task"] = asyncio.create_task(_run_and_send(chunk))
@@ -131,13 +117,7 @@ async def websocket_endpoint(websocket: WebSocket, pipeline: TranslationPipeline
             is_silence = AudioBuffer.is_silence(rms, settings.silence_threshold)
             state["last_silence"] = is_silence
 
-            # Если обработка ещё идёт — буфер копится, будет обработан в _after_done.
-            # Но если буфер уже превысил MAX_CHUNK_SECONDS * 2 — принудительно
-            # запускаем вторую параллельную задачу, чтобы не терять речь при
-            # длительной обработке (защита от переполнения).
             if state["task"] is not None and not state["task"].done():
-                # Буфер копится; если он слишком большой — старая задача,
-                # вероятно, зависла или слишком медленная. Сбрасываем в лог.
                 if buffer.duration_seconds() > settings.max_chunk_seconds * 3:
                     log.warning("buffer overflow (%.1fs) while processing, flushing",
                                 buffer.duration_seconds())
