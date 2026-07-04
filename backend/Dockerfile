@@ -20,9 +20,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY backend/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY --from=frontend /frontend/dist ./app/static
-
 COPY backend/app ./app
+COPY --from=frontend /frontend/dist ./app/static
 
 EXPOSE 8080
 

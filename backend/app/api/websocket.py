@@ -1,10 +1,11 @@
 """
   C → S:
     {"type": "audio", "data": "<base64 PCM Int16>", "rms": 0.123}
+    {"type": "config", "src": "ru", "tgt": "fr"}
     {"type": "stop"}
-  S→ C:
+  S → C:
     {"type": "status", "state": "connected|listening|transcribing|error", "message": "..."}
-    {"type": "text", "ru": "...", "fr": "..."}
+    {"type": "text", "src": "...", "tgt": "..."}
     {"type": "audio", "data": "<base64 аудио>", "format": "mp3"}
 """
 from __future__ import annotations
@@ -19,8 +20,9 @@ from typing import Any
 import numpy as np
 from fastapi import WebSocket, WebSocketDisconnect
 
-from ..core.audio import AudioBuffer
 from ..core.pipeline import TranslationPipeline
+from ..core.text_filter import is_meaningful
+from ..services.stt_stream import STTStream
 
 log = logging.getLogger(__name__)
 
@@ -28,128 +30,121 @@ log = logging.getLogger(__name__)
 class _ProtocolError(ValueError):
     pass
 
-def _decode_audio_data(data: Any) -> np.ndarray:
+
+def _decode_audio_data(data: Any) -> bytes:
+    """Декодировать base64 → raw PCM bytes."""
     if not isinstance(data, str):
         raise _ProtocolError("'data' must be a base64 string")
     try:
-        raw = base64.b64decode(data, validate=True)
+        return base64.b64decode(data, validate=True)
     except (ValueError, binascii.Error) as exc:
         raise _ProtocolError(f"invalid base64: {exc}") from exc
-    return np.frombuffer(raw, dtype=np.int16)
 
 
 async def websocket_endpoint(websocket: WebSocket, pipeline: TranslationPipeline) -> None:
     await websocket.accept()
-    await _send(websocket, {"type": "status", "state": "connected"})
 
-    settings = pipeline._settings  # noqa: SLF001
-    buffer: AudioBuffer = pipeline.new_buffer()
+    pipeline.reset_translation_context()
 
-    state = {"task": None, "last_silence": True}
+    state = {"src": "ru", "tgt": "fr"}
+    stt_stream_cls = getattr(websocket.app.state, "stt_stream_class", STTStream)
+    stt = stt_stream_cls(pipeline._settings)  # noqa: SLF001
 
-    async def _run_and_send(samples: np.ndarray) -> None:
-        await _send(websocket, {"type": "status", "state": "transcribing"})
+    async def on_partial(text: str) -> None:
+        await _send(websocket, {"type": "partial", "src": text})
+
+    async def on_translate(text: str) -> None:
         try:
-            result = await pipeline.process(samples)
+            result = await pipeline.translate_and_synthesize(
+                text, src=state["src"], tgt=state["tgt"]
+            )
         except Exception:  # noqa: BLE001
-            log.exception("pipeline error")
+            log.exception("translate_and_synthesize error")
             return
         if result is None:
             return
-        await _send(
-            websocket,
-            {"type": "text", "ru": result.ru_text, "fr": result.fr_text},
-        )
+        payload = {
+            "type": "result",
+            "src": result.ru_text,
+            "tgt": result.fr_text,
+        }
         if result.audio:
-            audio_b64 = base64.b64encode(result.audio).decode("ascii")
-            await _send(
-                websocket,
-                {
-                    "type": "audio",
-                    "data": audio_b64,
-                    "format": pipeline._tts.audio_format,  # noqa: SLF001
-                },
-            )
-
-    async def _after_done() -> None:
-        state["task"] = None
-        if pipeline.should_transcribe(buffer, state["last_silence"]):
-            chunk = buffer.flush()
-            state["task"] = asyncio.create_task(_run_and_send(chunk))
-            state["task"].add_done_callback(lambda _: asyncio.ensure_future(_after_done()))
-        else:
-            await _send(websocket, {"type": "status", "state": "listening"})
+            payload["audio"] = base64.b64encode(result.audio).decode("ascii")
+            payload["format"] = pipeline._tts.audio_format  # noqa: SLF001
+        await _send(websocket, payload)
 
     try:
+        await _send(websocket, {"type": "status", "state": "connected"})
+
+        config_received = False
         while True:
             raw = await websocket.receive_text()
             try:
                 msg = json.loads(raw)
             except json.JSONDecodeError as exc:
-                await _send(
-                    websocket,
-                    {"type": "status", "state": "error", "message": f"bad json: {exc}"},
-                )
+                await _send(websocket, {
+                    "type": "status", "state": "error",
+                    "message": f"bad json: {exc}",
+                })
                 continue
 
             mtype = msg.get("type")
+
+            if mtype == "config":
+                state["src"] = msg.get("src", "ru")
+                state["tgt"] = msg.get("tgt", "fr")
+                log.info("config: %s → %s", state["src"], state["tgt"])
+
+                if stt.is_connected:
+                    await stt.close()
+                await stt.connect(state["src"], on_partial, on_translate)
+                await _send(websocket, {"type": "status", "state": "listening"})
+                config_received = True
+                continue
+
             if mtype == "stop":
                 await _send(websocket, {"type": "status", "state": "stopped"})
                 break
+
             if mtype != "audio":
-                await _send(
-                    websocket,
-                    {"type": "status", "state": "error", "message": f"unknown type: {mtype}"},
-                )
+                await _send(websocket, {
+                    "type": "status", "state": "error",
+                    "message": f"unknown type: {mtype}",
+                })
                 continue
+
+            if not config_received:
+                await stt.connect(state["src"], on_partial, on_translate)
+                await _send(websocket, {"type": "status", "state": "listening"})
+                config_received = True
 
             try:
-                samples = _decode_audio_data(msg.get("data"))
+                pcm_bytes = _decode_audio_data(msg.get("data"))
             except _ProtocolError as exc:
-                await _send(
-                    websocket,
-                    {"type": "status", "state": "error", "message": str(exc)},
-                )
+                await _send(websocket, {
+                    "type": "status", "state": "error",
+                    "message": str(exc),
+                })
                 continue
 
-            buffer.append(samples)
-            rms = float(msg.get("rms", 0.0))
-            is_silence = AudioBuffer.is_silence(rms, settings.silence_threshold)
-            state["last_silence"] = is_silence
-
-            if state["task"] is not None and not state["task"].done():
-                if buffer.duration_seconds() > settings.max_chunk_seconds * 3:
-                    log.warning("buffer overflow (%.1fs) while processing, flushing",
-                                buffer.duration_seconds())
-                    overflow = buffer.flush()
-                    state["task"] = asyncio.create_task(_run_and_send(overflow))
-                    state["task"].add_done_callback(
-                        lambda _: asyncio.ensure_future(_after_done())
-                    )
+            rms = msg.get("rms", 0)
+            if isinstance(rms, (int, float)) and rms < 0.004:
                 continue
 
-            if not pipeline.should_transcribe(buffer, is_silence):
-                continue
-
-            chunk = buffer.flush()
-            state["task"] = asyncio.create_task(_run_and_send(chunk))
-            state["task"].add_done_callback(lambda _: asyncio.ensure_future(_after_done()))
+            await stt.send_audio(pcm_bytes)
 
     except WebSocketDisconnect:
         log.info("client disconnected")
     except Exception:  # noqa: BLE001
         log.exception("websocket error")
         try:
-            await _send(
-                websocket,
-                {"type": "status", "state": "error", "message": "internal error"},
-            )
+            await _send(websocket, {
+                "type": "status", "state": "error", "message": "internal error",
+            })
         except Exception:  # noqa: BLE001
             pass
     finally:
-        if state["task"] is not None and not state["task"].done():
-            state["task"].cancel()
-        buffer.clear()
+        await stt.close()
 
 
 async def _send(websocket: WebSocket, payload: dict) -> None:

@@ -26,13 +26,38 @@ class Settings(BaseSettings):
     whisper_model: str = "base"
     whisper_language: str = "ru"
     whisper_timeout: float = 10.0
+    whisper_same_output_threshold: int = 3
+    whisper_send_last_n_segments: int = 10
 
     kokoro_url: str = "http://kokoro:8880"
     kokoro_api_key: str = ""
     tts_voice: str = "ff_siwis"
-    tts_speed: float = 1.0
+    tts_speed: float = 1.1
     tts_format: str = "mp3"
     tts_timeout: float = 10.0
+
+    tts_voice_map: dict[str, str] = Field(
+        default_factory=lambda: {
+            "en": "af_heart",
+            "fr": "ff_siwis",
+            "es": "ef_dora",
+            "it": "if_sara",
+            "ja": "jf_alpha",
+            "zh": "zf_xiaobei",
+            "pt": "pf_dora",
+            "hi": "hf_alpha",
+        }
+    )
+
+    language_names: dict[str, str] = Field(
+        default_factory=lambda: {
+            "ru": "Russian", "en": "English", "fr": "French",
+            "es": "Spanish", "de": "German", "it": "Italian",
+            "ja": "Japanese", "zh": "Chinese", "pt": "Portuguese",
+            "hi": "Hindi", "uk": "Ukrainian", "pl": "Polish",
+            "tr": "Turkish", "ar": "Arabic", "ko": "Korean",
+        }
+    )
 
     backend_host: str = "0.0.0.0"
     backend_port: int = 8080
@@ -46,7 +71,7 @@ class Settings(BaseSettings):
     min_speech_ratio: float = 0.15
     text_min_length: int = 2
     text_min_diversity: float = 0.15
-    translation_context_size: int = 5
+    translation_context_size: int = 3
 
     @field_validator("tts_format")
     @classmethod

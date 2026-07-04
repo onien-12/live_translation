@@ -33,6 +33,9 @@ class TranslationPipeline:
         self._tts = tts
         self._translator = translator
 
+    def reset_translation_context(self) -> None:
+        self._translator.reset_context()
+
     def new_buffer(self) -> AudioBuffer:
         return AudioBuffer(sample_rate=self._settings.sample_rate)
 
@@ -91,6 +94,47 @@ class TranslationPipeline:
             audio = b""
 
         return PipelineResult(ru_text=ru_text, fr_text=fr_text, audio=audio)
+
+    async def translate_and_synthesize(
+        self, text: str, src: str = "ru", tgt: str = "fr"
+    ) -> PipelineResult | None:
+        if not is_meaningful(
+            text,
+            min_length=self._settings.text_min_length,
+            min_diversity=self._settings.text_min_diversity,
+        ):
+            log.info("STT text filtered as not meaningful: %r", text)
+            return None
+
+        try:
+            tgt_text = await self._translator.translate(text, src=src, tgt=tgt)
+        except TranslationError:
+            tgt_text = ""
+
+        voice = self._settings.tts_voice_map.get(tgt, self._settings.tts_voice)
+        try:
+            audio = await self._tts.synthesize(tgt_text, voice=voice)
+        except TTSError:
+            audio = b""
+
+        return PipelineResult(ru_text=text, fr_text=tgt_text, audio=audio)
+
+    async def translate_only(
+        self, text: str, src: str = "ru", tgt: str = "fr"
+    ) -> PipelineResult | None:
+        if not is_meaningful(
+            text,
+            min_length=self._settings.text_min_length,
+            min_diversity=self._settings.text_min_diversity,
+        ):
+            return None
+
+        try:
+            tgt_text = await self._translator.translate(text, src=src, tgt=tgt)
+        except TranslationError:
+            tgt_text = ""
+
+        return PipelineResult(ru_text=text, fr_text=tgt_text, audio=b"")
 
     async def aclose(self) -> None:
         await self._stt.aclose()

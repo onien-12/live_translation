@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from collections import deque
 from typing import Deque, Tuple
 
@@ -24,11 +25,10 @@ class TranslationContext:
     def reset(self) -> None:
         self._items.clear()
 
-    # this apparently builds the context
-    def as_prompt_block(self) -> str:
+    def as_prompt_block(self, src_label: str = "Source", tgt_label: str = "Target") -> str:
         if not self._items:
             return "(none)"
-        lines = [f"RU: {ru}\nFR: {fr}" for ru, fr in self._items]
+        lines = [f"{src_label}: {s}\n{tgt_label}: {t}" for s, t in self._items]
         return "\n\n".join(lines)
 
     def __len__(self) -> int:
@@ -52,38 +52,56 @@ class Translator:
     def reset_context(self) -> None:
         self._context.reset()
 
+    def _strip_label(self, text: str) -> str:
+        known = set()
+        for code, name in self._settings.language_names.items():
+            known.add(code.lower())
+            known.add(name.lower())
+        for _ in range(2):
+            m = re.match(r"\s*([A-Za-zА-Яа-яЁё\-]{2,20})\s*[:：\-–]\s*", text)
+            if not m or m.group(1).lower() not in known:
+                break
+            text = text[m.end():]
+        text = text.strip()
+        if len(text) >= 2 and text[0] in "\"'«“" and text[-1] in "\"'»”":
+            text = text[1:-1].strip()
+        return text
+
     def build_prompt(self, src: str, src_lang: str, tgt_lang: str) -> str:
+        instruction = (
+            f"You translate live speech from {src_lang} to {tgt_lang}. "
+            f"Output ONLY the {tgt_lang} translation of the CURRENT line — no "
+            f"language labels, no prefixes (e.g. no '{tgt_lang}:'), no quotes, "
+            f"no notes."
+        )
+        ctx = self._context.as_prompt_block(src_lang, tgt_lang)
+        if ctx == "(none)":
+            return f"{instruction}\n\nCurrent {src_lang} line to translate:\n{src}"
         return (
-            f"You are a live voice translator. Translate the following "
-            f"{src_lang.upper()} text to {tgt_lang.upper()}.\n\n"
-            f"Context (previous translations):\n---\n"
-            f"{self._context.as_prompt_block()}\n---\n\n"
-            f"Current text to translate:\n{src}\n\n"
-            f"Output ONLY the {tgt_lang.upper()} translation "
-            f"(no extra text, no quotes, no commentary)."
+            f"{instruction}\n\n"
+            f"Earlier lines (reference only — do NOT repeat or re-translate them):\n"
+            f"{ctx}\n\n"
+            f"Current {src_lang} line to translate:\n{src}"
         )
 
-    # sends text to the llm for translation, returns translated text
     async def translate(
         self, text: str, src: str = "ru", tgt: str = "fr"
     ) -> str:
         text = text.strip()
         if not text: return ""
 
-        prompt = self.build_prompt(text, src, tgt)
+        src_name = self._settings.language_names.get(src, src)
+        tgt_name = self._settings.language_names.get(tgt, tgt)
+        prompt = self.build_prompt(text, src_name, tgt_name)
         client = self._get_client()
         try:
             response = await client.chat.completions.create(
                 model=self._settings.llm_model,
                 messages=[
                     {
-                        "role": "system",
-                        "content": (
-                            f"Translate {src.upper()} to {tgt.upper()}. "
-                            "Be concise and natural."
-                        ),
+                        "role": "user",
+                        "content": prompt,
                     },
-                    { "role": "user", "content": prompt },
                 ],
                 temperature=self._settings.llm_temperature,
                 max_tokens=self._settings.llm_max_tokens,
@@ -94,7 +112,7 @@ class Translator:
 
         if not response.choices:
             raise TranslationError("llm returned no response")
-        translated = (response.choices[0].message.content or "").strip()
+        translated = self._strip_label((response.choices[0].message.content or "").strip())
 
         self._context.add(text, translated)
         return translated

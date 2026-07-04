@@ -59,8 +59,10 @@ export function useAudioCapture({ send }) {
         bufferRef.current = [];
 
         const rms = computeRMS(combined);
-        const b64 = floatToPcm16Base64(combined);
-        send({ type: "audio", data: b64, rms });
+        if (rms > 0.004) {
+          const b64 = floatToPcm16Base64(combined);
+          send({ type: "audio", data: b64, rms });
+        }
         setBufferedSeconds((s) => s + SEND_SAMPLES / SAMPLE_RATE);
       }
     };

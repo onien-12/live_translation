@@ -49,7 +49,59 @@ h1 {
   text-align: center;
 }
 
-/* Status bar */
+.lang-selector {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 16px;
+  width: 100%;
+  max-width: 500px;
+}
+
+.lang-select {
+  flex: 1;
+  background: var(--panel);
+  color: #eee;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 10px 12px;
+  font-size: 0.95em;
+  cursor: pointer;
+  outline: none;
+}
+
+.lang-select:focus {
+  border-color: var(--accent);
+}
+
+.lang-select:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.swap-btn {
+  background: var(--panel-2);
+  color: var(--accent);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  width: 40px;
+  height: 40px;
+  font-size: 1.2em;
+  cursor: pointer;
+  transition: background 0.2s;
+  flex-shrink: 0;
+}
+
+.swap-btn:hover:not(:disabled) {
+  background: var(--accent);
+  color: white;
+}
+
+.swap-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
 .status-bar {
   background: var(--panel);
   border: 1px solid var(--border);
@@ -173,6 +225,18 @@ h1 {
 
 .text-box.ru .content { color: var(--accent); }
 .text-box.fr .content { color: var(--accent-2); }
+
+.text-box .content .current { font-weight: 600; }
+.text-box .content .next {
+  opacity: 0.35;
+  margin-top: 6px;
+}
+.text-box .content .partial {
+  opacity: 0.55;
+  font-style: italic;
+  margin-top: 4px;
+}
+.text-box .content .placeholder { opacity: 0.3; }
 
 .start-btn {
   padding: 14px 50px;

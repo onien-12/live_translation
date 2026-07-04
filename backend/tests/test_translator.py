@@ -21,11 +21,11 @@ def test_context_add_and_prompt():
     assert ctx.as_prompt_block() == "(none)"
     ctx.add("Привет", "Bonjour")
     ctx.add("Пока", "Au revoir")
-    block = ctx.as_prompt_block()
-    assert "RU: Привет" in block
-    assert "FR: Bonjour" in block
-    assert "RU: Пока" in block
-    assert "FR: Au revoir" in block
+    block = ctx.as_prompt_block("Russian", "French")
+    assert "Russian: Привет" in block
+    assert "French: Bonjour" in block
+    assert "Russian: Пока" in block
+    assert "French: Au revoir" in block
 
 
 def test_context_evicts_old():
@@ -34,9 +34,9 @@ def test_context_evicts_old():
     ctx.add("b", "B")
     ctx.add("c", "C")
     assert len(ctx) == 2
-    block = ctx.as_prompt_block()
-    assert "RU: a" not in block
-    assert "RU: c" in block
+    block = ctx.as_prompt_block("Russian", "French")
+    assert "Russian: a" not in block
+    assert "Russian: c" in block
 
 
 def test_context_reset():
@@ -112,15 +112,24 @@ async def test_translator_uses_context_in_prompt(settings):
     await tr.translate("Пока")
 
     call_kwargs = fake_client.chat.completions.create.call_args.kwargs
-    user_msg = call_kwargs["messages"][1]["content"]
-    assert "RU: Привет" in user_msg
-    assert "FR: Bonjour" in user_msg
+    user_msg = call_kwargs["messages"][0]["content"]
+    assert "Russian: Привет" in user_msg
+    assert "French: Bonjour" in user_msg
 
 
 def test_build_prompt(settings):
     tr = Translator(settings, client=MagicMock())
     tr._context.add("да", "oui")
     prompt = tr.build_prompt("нет", "ru", "fr")
-    assert "RU: да" in prompt
-    assert "FR: oui" in prompt
+    assert "ru: да" in prompt
+    assert "fr: oui" in prompt
     assert "нет" in prompt
+
+
+def test_strip_label_removes_language_prefix(settings):
+    tr = Translator(settings, client=MagicMock())
+    assert tr._strip_label("FR: Bonjour") == "Bonjour"
+    assert tr._strip_label("French: Bonjour le monde") == "Bonjour le monde"
+    assert tr._strip_label('"Bonjour"') == "Bonjour"
+    assert tr._strip_label("Note: quelque chose") == "Note: quelque chose"
+    assert tr._strip_label("Bonjour") == "Bonjour"
