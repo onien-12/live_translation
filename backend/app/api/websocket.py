@@ -54,24 +54,24 @@ async def websocket_endpoint(websocket: WebSocket, pipeline: TranslationPipeline
         await _send(websocket, {"type": "partial", "src": text})
 
     async def on_translate(text: str) -> None:
+        first = True
         try:
-            result = await pipeline.translate_and_synthesize(
+            async for chunk in pipeline.translate_and_synthesize_stream(
                 text, src=state["src"], tgt=state["tgt"]
-            )
+            ):
+                payload = {
+                    "type": "result",
+                    # send the source line once, on the first clause
+                    "src": text if first else "",
+                    "tgt": chunk.text,
+                }
+                first = False
+                if chunk.audio:
+                    payload["audio"] = base64.b64encode(chunk.audio).decode("ascii")
+                    payload["format"] = pipeline._tts.audio_format  # noqa: SLF001
+                await _send(websocket, payload)
         except Exception:  # noqa: BLE001
-            log.exception("translate_and_synthesize error")
-            return
-        if result is None:
-            return
-        payload = {
-            "type": "result",
-            "src": result.ru_text,
-            "tgt": result.fr_text,
-        }
-        if result.audio:
-            payload["audio"] = base64.b64encode(result.audio).decode("ascii")
-            payload["format"] = pipeline._tts.audio_format  # noqa: SLF001
-        await _send(websocket, payload)
+            log.exception("translate_and_synthesize_stream error")
 
     try:
         await _send(websocket, {"type": "status", "state": "connected"})

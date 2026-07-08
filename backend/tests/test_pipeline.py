@@ -5,7 +5,24 @@ from unittest.mock import AsyncMock, MagicMock
 import numpy as np
 import pytest
 
-from app.core.pipeline import PipelineResult, TranslationPipeline
+from app.core.pipeline import PipelineChunk, PipelineResult, TranslationPipeline
+
+
+def _make_stream_translator(deltas):
+    tr = MagicMock()
+    tr.reset_context = MagicMock()
+
+    async def _gen(text, src="ru", tgt="fr"):
+        for d in deltas:
+            yield d
+
+    tr.stream_translate = _gen
+    tr._strip_label = lambda t: t
+    return tr
+
+
+async def _collect(agen):
+    return [c async for c in agen]
 
 
 def _make_stt(text: str):
@@ -222,6 +239,78 @@ def test_should_not_transcribe_silence_below_min(settings):
     buf = AudioBuffer(16000)
     buf.append(np.ones(4000, dtype=np.int16)) 
     assert not p.should_transcribe(buf, is_silence=True)
+
+
+@pytest.mark.asyncio
+async def test_synth_uses_target_voice(settings):
+    tts = _make_tts(b"AUDIO")
+    translator = _make_translator("Hola")
+    p = TranslationPipeline(settings, _make_stt(""), tts, translator)
+    result = await p.translate_and_synthesize("Привет", src="ru", tgt="es")
+    assert result.fr_text == "Hola"
+    assert result.audio == b"AUDIO"
+    tts.synthesize.assert_awaited_once_with("Hola", voice=settings.tts_voice_map["es"])
+
+
+@pytest.mark.asyncio
+async def test_synth_skips_when_no_voice_for_target(settings):
+    tts = _make_tts(b"AUDIO")
+    translator = _make_translator("Привет обратно")
+    p = TranslationPipeline(settings, _make_stt(""), tts, translator)
+    # target "ru" has no Kokoro voice -> no wrong-language fallback, no audio
+    result = await p.translate_and_synthesize("Bonjour", src="fr", tgt="ru")
+    assert result.fr_text == "Привет обратно"
+    assert result.audio == b""
+    tts.synthesize.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_stream_splits_clauses_and_synths_each(settings):
+    tts = _make_tts(b"AUDIO")
+    tr = _make_stream_translator(["Bonjour.", " Comment ", "ça va?"])
+    p = TranslationPipeline(settings, _make_stt(""), tts, tr)
+    chunks = await _collect(
+        p.translate_and_synthesize_stream("Привет как дела", src="ru", tgt="fr")
+    )
+    assert [c.text for c in chunks] == ["Bonjour.", "Comment ça va?"]
+    assert all(c.audio == b"AUDIO" for c in chunks)
+    assert tts.synthesize.await_count == 2
+    tts.synthesize.assert_awaited_with("Comment ça va?", voice=settings.tts_voice_map["fr"])
+
+
+@pytest.mark.asyncio
+async def test_stream_no_voice_yields_text_without_audio(settings):
+    tts = _make_tts(b"AUDIO")
+    tr = _make_stream_translator(["Привет обратно."])
+    p = TranslationPipeline(settings, _make_stt(""), tts, tr)
+    chunks = await _collect(
+        p.translate_and_synthesize_stream("Bonjour", src="fr", tgt="ru")
+    )
+    assert [c.text for c in chunks] == ["Привет обратно."]
+    assert chunks[0].audio == b""
+    tts.synthesize.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_stream_flushes_tail_without_punctuation(settings):
+    tts = _make_tts(b"AUDIO")
+    tr = _make_stream_translator(["Bon", "jour"])
+    p = TranslationPipeline(settings, _make_stt(""), tts, tr)
+    chunks = await _collect(
+        p.translate_and_synthesize_stream("Привет", src="ru", tgt="fr")
+    )
+    assert [c.text for c in chunks] == ["Bonjour"]
+
+
+@pytest.mark.asyncio
+async def test_stream_filters_meaningless(settings):
+    tts = _make_tts(b"AUDIO")
+    tr = _make_stream_translator(["x"])
+    p = TranslationPipeline(settings, _make_stt(""), tts, tr)
+    chunks = await _collect(
+        p.translate_and_synthesize_stream("Ааааааа", src="ru", tgt="fr")
+    )
+    assert chunks == []
 
 
 @pytest.mark.asyncio

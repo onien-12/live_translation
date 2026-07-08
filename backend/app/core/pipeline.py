@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from dataclasses import dataclass
 
 import numpy as np
@@ -19,6 +20,18 @@ class PipelineResult:
     ru_text: str
     fr_text: str
     audio: bytes
+
+
+@dataclass(slots=True)
+class PipelineChunk:
+    """One clause of a streaming translation plus its synthesized audio."""
+    text: str
+    audio: bytes
+
+
+# Strong clause boundaries: synth as soon as one arrives so audio starts early.
+_BOUNDARY_RE = re.compile(r"[.!?…\n]+")
+_MAX_CLAUSE_CHARS = 80
 
 class TranslationPipeline:
     def __init__(
@@ -111,13 +124,77 @@ class TranslationPipeline:
         except TranslationError:
             tgt_text = ""
 
-        voice = self._settings.tts_voice_map.get(tgt, self._settings.tts_voice)
-        try:
-            audio = await self._tts.synthesize(tgt_text, voice=voice)
-        except TTSError:
+        # Kokoro only voices a fixed set of languages. No fallback to a
+        # wrong-language voice (that produced Russian read with a French voice).
+        voice = self._settings.tts_voice_map.get(tgt)
+        if voice and tgt_text:
+            try:
+                audio = await self._tts.synthesize(tgt_text, voice=voice)
+            except TTSError:
+                audio = b""
+        else:
+            if not voice:
+                log.info("no TTS voice for target %r, sending text only", tgt)
             audio = b""
 
         return PipelineResult(ru_text=text, fr_text=tgt_text, audio=audio)
+
+    async def _synth(self, text: str, voice: str | None) -> bytes:
+        if not (voice and text.strip()):
+            return b""
+        try:
+            return await self._tts.synthesize(text, voice=voice)
+        except TTSError:
+            return b""
+
+    def _cut_clause(self, buf: str) -> int | None:
+        """Return the index to cut `buf` at a clause boundary, or None."""
+        m = _BOUNDARY_RE.search(buf)
+        if m:
+            return m.end()
+        if len(buf) >= _MAX_CLAUSE_CHARS:
+            sp = buf.rfind(" ", 0, _MAX_CLAUSE_CHARS)
+            if sp > 0:
+                return sp + 1
+        return None
+
+    async def translate_and_synthesize_stream(
+        self, text: str, src: str = "ru", tgt: str = "fr"
+    ):
+        """Stream translation; yield PipelineChunk per clause with audio as ready."""
+        if not is_meaningful(
+            text,
+            min_length=self._settings.text_min_length,
+            min_diversity=self._settings.text_min_diversity,
+        ):
+            log.info("STT text filtered as not meaningful: %r", text)
+            return
+
+        voice = self._settings.tts_voice_map.get(tgt)
+        if voice is None:
+            log.info("no TTS voice for target %r, streaming text only", tgt)
+
+        buf = ""
+        first = True
+        try:
+            async for delta in self._translator.stream_translate(text, src=src, tgt=tgt):
+                buf += delta
+                while (idx := self._cut_clause(buf)) is not None:
+                    clause, buf = buf[:idx].strip(), buf[idx:].lstrip()
+                    if first:
+                        clause = self._translator._strip_label(clause)  # noqa: SLF001
+                        first = False
+                    if clause:
+                        yield PipelineChunk(clause, await self._synth(clause, voice))
+        except TranslationError:
+            log.info("stream translate failed for %r", text)
+
+        tail = buf.strip()
+        if tail:
+            if first:
+                tail = self._translator._strip_label(tail)  # noqa: SLF001
+            if tail:
+                yield PipelineChunk(tail, await self._synth(tail, voice))
 
     async def translate_only(
         self, text: str, src: str = "ru", tgt: str = "fr"

@@ -159,13 +159,18 @@ class STTStream:
         if not text:
             return
         self._current_text = ""
-        await self._reopen()
         norm = _norm(text)
-        if norm and norm == self._last_emitted:
+        duplicate = bool(norm) and norm == self._last_emitted
+        if duplicate:
             log.info("skip duplicate window: %r", text)
-            return
-        self._last_emitted = norm
-        self._queue.put_nowait(text)
+        else:
+            self._last_emitted = norm
+            # Queue translation FIRST so the worker starts the LLM+TTS work
+            # immediately; the whisper reconnect (~0.7s) then runs in parallel
+            # instead of blocking the pipeline.
+            self._queue.put_nowait(text)
+        self._reopening = True  # buffer incoming audio until reopen completes
+        await self._reopen()
 
     async def _reopen(self) -> None:
         self._reopening = True

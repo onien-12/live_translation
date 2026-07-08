@@ -116,3 +116,40 @@ class Translator:
 
         self._context.add(text, translated)
         return translated
+
+    async def stream_translate(self, text: str, src: str = "ru", tgt: str = "fr"):
+        """Yield translation text deltas as the LLM generates them."""
+        text = text.strip()
+        if not text:
+            return
+
+        src_name = self._settings.language_names.get(src, src)
+        tgt_name = self._settings.language_names.get(tgt, tgt)
+        prompt = self.build_prompt(text, src_name, tgt_name)
+        client = self._get_client()
+        try:
+            stream = await client.chat.completions.create(
+                model=self._settings.llm_model,
+                messages=[{"role": "user", "content": prompt}],
+                temperature=self._settings.llm_temperature,
+                max_tokens=self._settings.llm_max_tokens,
+                stream=True,
+                extra_body={"reasoning": {"enabled": False}},
+            )
+        except Exception as exc:  # noqa: BLE001
+            raise TranslationError(f"llm request failed: {exc}") from exc
+
+        acc = ""
+        try:
+            async for chunk in stream:
+                if not chunk.choices:
+                    continue
+                delta = chunk.choices[0].delta.content or ""
+                if delta:
+                    acc += delta
+                    yield delta
+        except Exception as exc:  # noqa: BLE001
+            raise TranslationError(f"llm stream failed: {exc}") from exc
+
+        # Record the full (label-stripped) translation for context on next lines.
+        self._context.add(text, self._strip_label(acc.strip()))
